@@ -19,8 +19,8 @@ if (fs.existsSync(envPath)) {
 
 // Import services
 const DebridManager = require('./debrid/debridManager');
-const ScraperManager = require('./scrapers/scraperManager');
-const NewScraperManager = require('./scrapers/ScraperManager');
+const OldScraperManager = require('./scrapers/legacyScraperManager');
+const ScraperManager = require('./scrapers/ScraperManager');
 const EnhancedScraperManager = require('./scrapers/EnhancedScraperManager');
 const SecureStorage = require('./services/secureStorage');
 const OAuthService = require('./services/oauthService');
@@ -37,8 +37,8 @@ const calendarMod = require('./routes/calendar');
 // Initialize services
 const secureStorage = new SecureStorage();
 const debridManager = new DebridManager();
-const scraperManager = new ScraperManager(secureStorage);
-const newScraperManager = new NewScraperManager();
+const scraperManager = new OldScraperManager(secureStorage);
+const newScraperManager = new ScraperManager();
 const enhancedScraperManager = new EnhancedScraperManager();
 const oauthService = new OAuthService();
 const posterService = new PosterService(secureStorage);
@@ -65,8 +65,8 @@ async function getUserOmdbApiKey(userId = 'default') {
 setDebridManager(debridManager);
 setDebridManagerForAuth(debridManager);
 // Inject shared secureStorage into routes so all writes go through one instance
-try { setSecureStorageForAuth(secureStorage); } catch {}
-try { if (typeof calendarMod.setSecureStorage === 'function') calendarMod.setSecureStorage(secureStorage); } catch {}
+try { setSecureStorageForAuth(secureStorage); } catch { }
+try { if (typeof calendarMod.setSecureStorage === 'function') calendarMod.setSecureStorage(secureStorage); } catch { }
 
 const app = express();
 let traktReady = false;
@@ -161,13 +161,13 @@ function findStaticRoot() {
       candidates.push(path.join(execDir, 'resources/app/client/build'));
       candidates.push(path.join(execDir, 'resources/app/client/dist'));
     }
-  } catch (_) {}
+  } catch (_) { }
 
   for (const cand of candidates) {
     try {
       const indexPath = path.join(cand, 'index.html');
       if (fs.existsSync(indexPath)) return cand;
-    } catch (_) {}
+    } catch (_) { }
   }
   return null;
 }
@@ -192,7 +192,7 @@ app.get('*', async (req, res, next) => {
         new Promise(r => setTimeout(r, 800))
       ]);
     }
-  } catch (_) {}
+  } catch (_) { }
   if (!staticRoot) {
     return res.status(404).send('Frontend not found. Build the client or check packaging.');
   }
@@ -359,7 +359,7 @@ app.get('/api/notifications', async (req, res) => {
 
     // From 7 days ago to 14 days ahead
     const now = new Date();
-    const start = new Date(now.getTime() - 7*24*60*60*1000);
+    const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const days = 21;
     const startStr = formatDateYYYYMMDD(start);
 
@@ -384,13 +384,13 @@ app.get('/api/notifications', async (req, res) => {
           id: key,
           type: kind,
           title: kind === 'premiere' ? 'New series premiere' : 'New episode',
-          message: kind === 'premiere' ? `${show.title || ''} — ${ep.title || ''}` : `${show.title || ''} S${String(ep.season || 0).padStart(2,'0')}E${String(ep.number || 0).padStart(2,'0')} — ${ep.title || ''}`,
+          message: kind === 'premiere' ? `${show.title || ''} — ${ep.title || ''}` : `${show.title || ''} S${String(ep.season || 0).padStart(2, '0')}E${String(ep.number || 0).padStart(2, '0')} — ${ep.title || ''}`,
           aired: item.first_aired || null,
           show: { imdbId: ids.imdb || null, tvdbId: ids.tvdb || null, title: show.title || '' },
           episode: { imdbId: epIds.imdb || null, season: ep.season || null, number: ep.number || null, title: ep.title || '' },
           poster
         });
-      } catch {}
+      } catch { }
     };
 
     const limitEpisodes = Array.isArray(shows) ? shows.slice(0, 20) : [];
@@ -404,7 +404,7 @@ app.get('/api/notifications', async (req, res) => {
       await pushItem(it, 'premiere');
     }
 
-    notifications.sort((a,b) => new Date(b.aired || 0).getTime() - new Date(a.aired || 0).getTime());
+    notifications.sort((a, b) => new Date(b.aired || 0).getTime() - new Date(a.aired || 0).getTime());
     const payload = { notifications, source: 'trakt_calendars', timestamp: new Date().toISOString() };
     notificationsCache.set(userId, { data: payload, ts: Date.now() });
     res.json(payload);
@@ -529,7 +529,7 @@ app.post('/api/maintenance/clear', async (req, res) => {
     if (images) {
       try {
         if (posterService && posterService.cache) posterService.cache.clear();
-      } catch {}
+      } catch { }
       try {
         if (posterService && posterService.diskCachePath) {
           await fsp.writeFile(posterService.diskCachePath, JSON.stringify({}, null, 2));
@@ -546,7 +546,7 @@ app.post('/api/maintenance/clear', async (req, res) => {
         if (typeof mkvTranscoder?.cleanup === 'function') {
           await mkvTranscoder.cleanup();
         }
-      } catch {}
+      } catch { }
       try {
         const dir = mkvTranscoder?.outputDir;
         if (dir && fs.existsSync(dir)) {
@@ -561,18 +561,18 @@ app.post('/api/maintenance/clear', async (req, res) => {
 
     // Clear in-memory TV metadata caches
     if (metadata) {
-      try { tvSeasonsCache.clear(); } catch {}
-      try { tvSeasonEpisodesCache.clear(); } catch {}
-      try { tvEpisodeDetailCache.clear(); } catch {}
+      try { tvSeasonsCache.clear(); } catch { }
+      try { tvSeasonEpisodesCache.clear(); } catch { }
+      try { tvEpisodeDetailCache.clear(); } catch { }
       result.metadataCleared = true;
     }
 
     // Remove configurations
     const removeProvider = async (p) => {
-      try { await secureStorage.deleteApiKey('default', p); } catch {}
+      try { await secureStorage.deleteApiKey('default', p); } catch { }
     };
     const removeOAuth = async (p) => {
-      try { await secureStorage.deleteOAuthToken('default', p); } catch {}
+      try { await secureStorage.deleteOAuthToken('default', p); } catch { }
     };
     if (remove.trakt) {
       await removeOAuth('trakt');
@@ -581,7 +581,7 @@ app.post('/api/maintenance/clear', async (req, res) => {
     if (remove.alldebrid) {
       await removeOAuth('alldebrid');
       await removeProvider('alldebrid');
-      try { await debridManager.refreshProviders(); } catch {}
+      try { await debridManager.refreshProviders(); } catch { }
       result.removed.alldebrid = true;
     }
     if (remove.omdb) {
@@ -631,7 +631,7 @@ app.post('/api/public/api-keys/:provider', async (req, res) => {
     if (!okProviders.has(provider)) return res.status(400).json({ error: 'Unsupported provider' });
     await secureStorage.storeApiKey('default', provider, apiKey.trim(), { source: 'public' });
     // Side-effects: refresh providers for alldebrid
-    try { if (provider === 'alldebrid') await debridManager.refreshProviders(); } catch {}
+    try { if (provider === 'alldebrid') await debridManager.refreshProviders(); } catch { }
     res.json({ success: true });
   } catch (e) {
     console.error('Public API key save error:', e.message);
@@ -747,7 +747,7 @@ app.get('/api/tv/:imdbId/seasons', async (req, res) => {
       tvdbId = show?.ids?.tvdb || null;
       try {
         poster = await posterService.getBackgroundUrl(showTitle, showYear, 'tv', imdbId, tvdbId);
-      } catch {}
+      } catch { }
     } catch (e) {
       // fallback to OMDb quick check
       try {
@@ -756,7 +756,7 @@ app.get('/api/tv/:imdbId/seasons', async (req, res) => {
         const seriesResp = await axios.get('https://www.omdbapi.com/', { params: { apikey: omdbApiKey, i: imdbId }, timeout: 5000 });
         const series = seriesResp.data;
         if (series && series.Response === 'True') { totalSeasons = parseInt(series.totalSeasons) || 1; showTitle = series.Title || ''; overview = series.Plot || ''; poster = series.Poster && series.Poster !== 'N/A' ? series.Poster : null; showYear = parseInt(series.Year) || null; }
-      } catch {}
+      } catch { }
     }
     const payload = { imdbId, title: showTitle, year: showYear, overview, poster, totalSeasons, timestamp: new Date().toISOString() };
     tvSeasonsCache.set(cacheKey, { data: payload, ts: Date.now() });
@@ -1216,13 +1216,13 @@ app.get('/api/sources/:type/:imdbId', async (req, res) => {
         const s = await oauthService.makeTraktRequest(`/shows/${imdbId}`, null, {});
         title = s?.title || null; year = s?.year || null;
       }
-    } catch {}
+    } catch { }
     if (!title) {
       try {
         const axios = require('axios');
         const omdbResp = await axios.get('https://www.omdbapi.com/', { params: { apikey: omdbApiKey, i: imdbId }, timeout: 5000 });
         const omdb = omdbResp.data; if (omdb && omdb.Response === 'True') { title = omdb.Title; year = parseInt(omdb.Year) || null; }
-      } catch {}
+      } catch { }
     }
     if (!title) return res.status(404).json({ error: 'Title not found' });
 
@@ -1493,7 +1493,7 @@ app.post('/api/debrid/resolve', async (req, res) => {
             availableFormats: linksArr.slice(0, 5).map(item => {
               const name = typeof item === 'string' ? item : (item.filename || item.name || '');
               return name.toLowerCase().includes('.mkv') ? 'MKV' :
-                     name.toLowerCase().includes('.avi') ? 'AVI' : 'Unknown';
+                name.toLowerCase().includes('.avi') ? 'AVI' : 'Unknown';
             }).filter((format, index, arr) => arr.indexOf(format) === index)
           });
         } else {
@@ -1534,7 +1534,7 @@ app.get('/api/debrid/status/:provider/:id', async (req, res) => {
     const debug = req.query.debug === 'true';
     let dp = debridManager.getProvider(provider);
     if (!dp) {
-      try { await debridManager.refreshProviders(); } catch (_) {}
+      try { await debridManager.refreshProviders(); } catch (_) { }
       dp = debridManager.getProvider(provider);
       if (!dp) return res.status(503).json({ error: 'Debrid provider not configured', provider });
     }
@@ -1564,10 +1564,10 @@ app.get('/api/debrid/status/:provider/:id', async (req, res) => {
               const unrestricted = await dp.unrestrictLink(originalLink);
               const directUrl = unrestricted?.download || unrestricted?.link || originalLink;
               const proxiedUrl = `/api/stream/${encodeURIComponent(directUrl)}`;
-              return res.json({ status: 'ok', directUrl: proxiedUrl, filename: unrestricted?.filename || fname, proxied: true, debug: debug ? { tried: i+1, candidates: linksArr.length } : undefined });
+              return res.json({ status: 'ok', directUrl: proxiedUrl, filename: unrestricted?.filename || fname, proxied: true, debug: debug ? { tried: i + 1, candidates: linksArr.length } : undefined });
             } catch (_) {
               const proxiedUrl = `/api/stream/${encodeURIComponent(originalLink)}`;
-              return res.json({ status: 'ok', directUrl: proxiedUrl, filename: fname, proxied: true, debug: debug ? { tried: i+1, candidates: linksArr.length, fallback: true } : undefined });
+              return res.json({ status: 'ok', directUrl: proxiedUrl, filename: fname, proxied: true, debug: debug ? { tried: i + 1, candidates: linksArr.length, fallback: true } : undefined });
             }
           }
         }
@@ -1580,10 +1580,10 @@ app.get('/api/debrid/status/:provider/:id', async (req, res) => {
             const unrestricted = await dp.unrestrictLink(originalLink);
             const directUrl = unrestricted?.download || unrestricted?.link || originalLink;
             const proxiedUrl = `/api/stream/${encodeURIComponent(directUrl)}`;
-            return res.json({ status: 'ok', directUrl: proxiedUrl, filename: unrestricted?.filename || item?.filename || '', proxied: true, debug: debug ? { tried: i+1, candidates: linksArr.length } : undefined });
+            return res.json({ status: 'ok', directUrl: proxiedUrl, filename: unrestricted?.filename || item?.filename || '', proxied: true, debug: debug ? { tried: i + 1, candidates: linksArr.length } : undefined });
           } catch (_) {
             const proxiedUrl = `/api/stream/${encodeURIComponent(originalLink)}`;
-            return res.json({ status: 'ok', directUrl: proxiedUrl, filename: item?.filename || '', proxied: true, debug: debug ? { tried: i+1, candidates: linksArr.length, fallback: true } : undefined });
+            return res.json({ status: 'ok', directUrl: proxiedUrl, filename: item?.filename || '', proxied: true, debug: debug ? { tried: i + 1, candidates: linksArr.length, fallback: true } : undefined });
           }
         }
         return res.status(502).json({ status: 'error', error: 'No links available' });
@@ -1657,7 +1657,7 @@ app.get('/api/debrid/debug/:provider/:id/raw', async (req, res) => {
     const { provider, id } = req.params;
     let dp = debridManager.getProvider(provider);
     if (!dp) {
-      try { await debridManager.refreshProviders(); } catch (_) {}
+      try { await debridManager.refreshProviders(); } catch (_) { }
       dp = debridManager.getProvider(provider);
       if (!dp) return res.status(503).json({ error: 'Debrid provider not configured', provider });
     }
@@ -1892,7 +1892,7 @@ const notificationsCache = new Map(); // userId -> { data, ts }
 const NOTIFICATIONS_TTL = 30 * 60 * 1000; // 30 minutes
 function formatDateYYYYMMDD(d) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1)}-${pad(d.getUTCDate())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 // TV metadata caches
 const tvSeasonsCache = new Map(); // imdbId -> { data, ts }
@@ -2058,7 +2058,7 @@ app.get('/api/movies/feed', async (req, res) => {
             return { id: m?.ids?.imdb || m?.ids?.slug || m?.ids?.trakt, imdbId: m?.ids?.imdb || null, title: m?.title, year: m?.year, type: 'movie' };
           }) : [];
           lists.push({ name: li?.name || li?.description || 'List', id: listId, items: mapped });
-        } catch (_) {}
+        } catch (_) { }
       }
     }
 
@@ -2133,7 +2133,7 @@ app.get('/api/tv/feed', async (req, res) => {
             return { id: s?.ids?.imdb || s?.ids?.slug || s?.ids?.trakt, imdbId: s?.ids?.imdb || null, tvdbId: s?.ids?.tvdb || null, title: s?.title, year: s?.year, type: 'tv' };
           }) : [];
           lists.push({ name: li?.name || li?.description || 'List', id: listId, items: mapped });
-        } catch (_) {}
+        } catch (_) { }
       }
     }
 
@@ -2145,7 +2145,7 @@ app.get('/api/tv/feed', async (req, res) => {
     ]);
     // Fallback: if nothing in any section, show popular TV to avoid empty UI
     let data = { collection: enhCol, watchlist: enhWl, recent: enhRecent, lists: enhListBatches, timestamp: new Date().toISOString() };
-    const totalCount = enhCol.length + enhWl.length + enhRecent.length + (Array.isArray(enhListBatches) ? enhListBatches.reduce((a,b)=> a + (b.items?.length||0), 0) : 0);
+    const totalCount = enhCol.length + enhWl.length + enhRecent.length + (Array.isArray(enhListBatches) ? enhListBatches.reduce((a, b) => a + (b.items?.length || 0), 0) : 0);
     if (totalCount === 0) {
       try {
         const popShows = await oauthService.getPopularShows(20).catch(() => []);
@@ -2155,7 +2155,7 @@ app.get('/api/tv/feed', async (req, res) => {
         }) : [];
         const enhanced = await posterService.enhanceTVShowBatch(shows);
         data = { collection: enhanced, watchlist: [], recent: [], lists: [], source: 'fallback_popular', timestamp: new Date().toISOString() };
-      } catch (_) {}
+      } catch (_) { }
     }
     traktFeedCache.tv.set(scope, { data, ts: Date.now() });
     res.json(data);
@@ -2164,7 +2164,7 @@ app.get('/api/tv/feed', async (req, res) => {
     res.status(500).json({ error: 'Failed to load tv feed' });
   }
 });
-  // Movie details by IMDB id (Trakt + Fanart poster via PosterService)
+// Movie details by IMDB id (Trakt + Fanart poster via PosterService)
 app.get('/api/movie/:imdbId', async (req, res) => {
   try {
     const { imdbId } = req.params;
