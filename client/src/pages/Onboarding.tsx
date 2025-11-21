@@ -78,8 +78,12 @@ const Onboarding = () => {
       setTraktVerifyUrl(data.verification_url || "");
       setTraktDeviceCode(data.device_code || "");
       try { await navigator.clipboard.writeText(data.user_code || ""); } catch {}
-      if (data.verification_url && data.user_code) {
-        window.open(`${data.verification_url}?code=${encodeURIComponent(data.user_code)}`, "_blank");
+      // Always open browser with the verification URL and code
+      if (data.verification_url) {
+        const url = data.user_code 
+          ? `${data.verification_url}?code=${encodeURIComponent(data.user_code)}`
+          : data.verification_url;
+        window.open(url, "_blank");
       }
       // start polling
       const expires = Date.now() + (Number(data.expires_in || 600) * 1000);

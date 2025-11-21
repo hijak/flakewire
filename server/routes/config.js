@@ -7,7 +7,7 @@ const OAuthService = require('../services/oauthService');
 let debridManager = null;
 
 const secureStorage = new SecureStorage();
-const oauthService = new OAuthService();
+const oauthService = new OAuthService(secureStorage);
 
 // Function to inject debridManager
 function setDebridManager(manager) {

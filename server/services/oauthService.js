@@ -2,10 +2,13 @@ const crypto = require('crypto');
 const axios = require('axios');
 
 class OAuthService {
-  constructor() {
+  constructor(secureStorage = null) {
     const actualPort = process.env.ACTUAL_PORT || process.env.PORT || '3001';
     const actualHost = process.env.ACTUAL_HOST || '127.0.0.1';
     const defaultRedirect = `http://${actualHost}:${actualPort}/auth/callback`;
+    this.secureStorage = secureStorage;
+    
+    // Initialize Trakt config - will be updated async if secureStorage is available
     this.traktConfig = {
       clientId: process.env.TRAKT_CLIENT_ID || '',
       clientSecret: process.env.TRAKT_CLIENT_SECRET || '',
@@ -13,6 +16,11 @@ class OAuthService {
       apiUrl: 'https://api.trakt.tv',
       oauthUrl: 'https://api.trakt.tv'
     };
+    
+    // Load from secure storage if available (async, but methods will check on demand)
+    if (secureStorage) {
+      this.loadTraktConfigFromStorage();
+    }
 
     this.realDebridConfig = {
       clientId: process.env.REAL_DEBRID_CLIENT_ID || '24567',
@@ -31,9 +39,45 @@ class OAuthService {
     };
   }
 
+  // Load Trakt config from secure storage
+  async loadTraktConfigFromStorage() {
+    if (!this.secureStorage) return;
+    try {
+      const clientIdData = await this.secureStorage.getApiKey('default', 'trakt_client_id');
+      const clientSecretData = await this.secureStorage.getApiKey('default', 'trakt_client_secret');
+      if (clientIdData && clientIdData.key) {
+        this.traktConfig.clientId = clientIdData.key;
+      }
+      if (clientSecretData && clientSecretData.key) {
+        this.traktConfig.clientSecret = clientSecretData.key;
+      }
+    } catch (e) {
+      // Ignore errors, fall back to env vars
+    }
+  }
+
+  // Ensure Trakt config is loaded before use
+  async ensureTraktConfig() {
+    // If we already have clientId from env, we're good
+    if (this.traktConfig.clientId) return;
+    
+    // Otherwise, try loading from secure storage
+    if (this.secureStorage) {
+      await this.loadTraktConfigFromStorage();
+    }
+    
+    // Final check - if still no clientId, throw error
+    if (!this.traktConfig.clientId) {
+      throw new Error('Trakt client not configured. Please set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET in your .env file or configure them through the app.');
+    }
+  }
+
   // Trakt Device Code Flow
   async traktDeviceCode() {
-    if (!this.traktConfig.clientId) throw new Error('Trakt client not configured');
+    await this.ensureTraktConfig();
+    if (!this.traktConfig.clientId) {
+      throw new Error('Trakt client not configured');
+    }
     const res = await axios.post('https://api.trakt.tv/oauth/device/code', {
       client_id: this.traktConfig.clientId
     }, {
@@ -43,6 +87,7 @@ class OAuthService {
   }
 
   async traktPollDeviceCode(device_code) {
+    await this.ensureTraktConfig();
     if (!this.traktConfig.clientId) throw new Error('Trakt client not configured');
     try {
       const res = await axios.post('https://api.trakt.tv/oauth/device/token', {
@@ -81,7 +126,8 @@ class OAuthService {
   }
 
   // Get Trakt authorization URL
-  getTraktAuthUrl(state) {
+  async getTraktAuthUrl(state) {
+    await this.ensureTraktConfig();
     if (!this.traktConfig.clientId || !this.traktConfig.clientSecret) {
       throw new Error('Trakt client not configured. Set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET.');
     }
@@ -98,6 +144,7 @@ class OAuthService {
   // Exchange Trakt authorization code for access token
   async exchangeTraktCode(code, state) {
     try {
+      await this.ensureTraktConfig();
       if (!this.traktConfig.clientId || !this.traktConfig.clientSecret) {
         throw new Error('Trakt client not configured.');
       }
@@ -129,6 +176,7 @@ class OAuthService {
   // Refresh Trakt access token
   async refreshTraktToken(refreshToken) {
     try {
+      await this.ensureTraktConfig();
       const redirectUri = this.getCurrentRedirectUri();
       const response = await axios.post('https://api.trakt.tv/oauth/token', {
         refresh_token: refreshToken,

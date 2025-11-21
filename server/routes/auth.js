@@ -4,7 +4,9 @@ const jwt = require('jsonwebtoken');
 const OAuthService = require('../services/oauthService');
 const SecureStorage = require('../services/secureStorage');
 
-const oauthService = new OAuthService();
+// OAuthService will be injected by main server
+let oauthService = new OAuthService();
+function setOAuthService(service) { oauthService = service; }
 let secureStorage = new SecureStorage();
 function setSecureStorage(storage) { secureStorage = storage; }
 let debridManager = null;
@@ -56,7 +58,7 @@ router.get('/oauth/:provider/auth', async (req, res) => {
       let authUrl;
       switch (provider) {
         case 'trakt':
-          authUrl = oauthService.getTraktAuthUrl(state);
+          authUrl = await oauthService.getTraktAuthUrl(state);
           break;
         case 'realdebrid':
           authUrl = oauthService.getRealDebridAuthUrl(state);
@@ -200,7 +202,24 @@ router.post('/oauth/trakt/device/start', async (req, res) => {
       interval: data.interval
     });
   } catch (e) {
-    res.status(500).json({ error: 'Failed to start device code', message: e.message });
+    // Check if it's a configuration error
+    if (e.message && e.message.includes('Trakt client not configured')) {
+      return res.status(503).json({ 
+        error: 'Trakt client not configured', 
+        message: 'Please set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET in your .env file. Get your credentials from https://trakt.tv/oauth/applications' 
+      });
+    }
+    // Check for network/API errors
+    if (e.response) {
+      console.error('Trakt API error:', e.response.status, e.response.data);
+      return res.status(500).json({ 
+        error: 'Trakt API error', 
+        message: e.response.data?.error || e.message || 'Failed to communicate with Trakt API' 
+      });
+    }
+    // Generic error
+    console.error('Trakt device code error:', e);
+    res.status(500).json({ error: 'Failed to start device code', message: e.message || 'Unknown error' });
   }
 });
 
@@ -338,4 +357,4 @@ router.post('/oauth/alldebrid/check', async (req, res) => {
   }
 });
 
-module.exports = { router, setDebridManager, setSecureStorage };
+module.exports = { router, setDebridManager, setSecureStorage, setOAuthService };

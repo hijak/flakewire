@@ -28,7 +28,7 @@ const PosterService = require('./services/imdbService');
 const MKVTranscoder = require('./services/mkvTranscoder');
 
 // Import routes
-const { router: authRoutes, setDebridManager: setDebridManagerForAuth, setSecureStorage: setSecureStorageForAuth } = require('./routes/auth');
+const { router: authRoutes, setDebridManager: setDebridManagerForAuth, setSecureStorage: setSecureStorageForAuth, setOAuthService: setOAuthServiceForAuth } = require('./routes/auth');
 const userRoutes = require('./routes/users');
 const searchRoutes = require('./routes/search');
 const { router: configRoutes, setDebridManager } = require('./routes/config');
@@ -40,7 +40,7 @@ const debridManager = new DebridManager();
 const scraperManager = new OldScraperManager(secureStorage);
 const newScraperManager = new ScraperManager();
 const enhancedScraperManager = new EnhancedScraperManager();
-const oauthService = new OAuthService();
+const oauthService = new OAuthService(secureStorage);
 const posterService = new PosterService(secureStorage);
 const mkvTranscoder = new MKVTranscoder();
 
@@ -66,6 +66,7 @@ setDebridManager(debridManager);
 setDebridManagerForAuth(debridManager);
 // Inject shared secureStorage into routes so all writes go through one instance
 try { setSecureStorageForAuth(secureStorage); } catch { }
+try { setOAuthServiceForAuth(oauthService); } catch { }
 try { if (typeof calendarMod.setSecureStorage === 'function') calendarMod.setSecureStorage(secureStorage); } catch { }
 
 const app = express();
@@ -610,6 +611,8 @@ app.get('/api/public/api-keys/:provider', async (req, res) => {
     const envMap = {
       omdb: process.env.OMDB_API_KEY,
       fanarttv: process.env.FANART_API_KEY || process.env.FANARTTV_API_KEY,
+      trakt_client_id: process.env.TRAKT_CLIENT_ID,
+      trakt_client_secret: process.env.TRAKT_CLIENT_SECRET,
     };
     const envKey = envMap[provider];
     if (envKey) return res.json({ provider, configured: true, source: 'env' });
@@ -627,11 +630,16 @@ app.post('/api/public/api-keys/:provider', async (req, res) => {
     if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
       return res.status(400).json({ error: 'Valid apiKey required' });
     }
-    const okProviders = new Set(['omdb', 'fanarttv', 'alldebrid']);
+    const okProviders = new Set(['omdb', 'fanarttv', 'alldebrid', 'trakt_client_id', 'trakt_client_secret']);
     if (!okProviders.has(provider)) return res.status(400).json({ error: 'Unsupported provider' });
     await secureStorage.storeApiKey('default', provider, apiKey.trim(), { source: 'public' });
-    // Side-effects: refresh providers for alldebrid
-    try { if (provider === 'alldebrid') await debridManager.refreshProviders(); } catch { }
+    // Side-effects: refresh providers for alldebrid, reload Trakt config for Trakt credentials
+    try { 
+      if (provider === 'alldebrid') await debridManager.refreshProviders();
+      if (provider === 'trakt_client_id' || provider === 'trakt_client_secret') {
+        await oauthService.loadTraktConfigFromStorage();
+      }
+    } catch { }
     res.json({ success: true });
   } catch (e) {
     console.error('Public API key save error:', e.message);

@@ -5,8 +5,11 @@ const SecureStorage = require('../services/secureStorage');
 const OAuthService = require('../services/oauthService');
 
 let secureStorage = new SecureStorage();
-let oauthService = new OAuthService();
-function setSecureStorage(storage) { secureStorage = storage; }
+let oauthService = new OAuthService(secureStorage);
+function setSecureStorage(storage) { 
+  secureStorage = storage; 
+  oauthService = new OAuthService(secureStorage);
+}
 
 // Get user ID from JWT or use default
 const getUserId = (req) => {
