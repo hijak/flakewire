@@ -4,15 +4,42 @@ const BaseDebrid = require('./baseDebrid');
 class AllDebrid extends BaseDebrid {
   constructor(apiKey) {
     super(apiKey);
-    this.baseURL = 'https://api.alldebrid.com/v4';
+    this.baseURL = 'https://api.alldebrid.com';
+  }
+
+  get _agent() {
+    return process.env.ALLDEBRID_AGENT || 'flake-wire';
+  }
+
+  // POST helper: AllDebrid POST endpoints require form-encoded body with apikey+agent as query string
+  async _post(path, fields = {}, { timeout = 15000 } = {}) {
+    const url = `${this.baseURL}${path}?apikey=${encodeURIComponent(this.apiKey)}&agent=${encodeURIComponent(this._agent)}`;
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(fields)) {
+      if (Array.isArray(value)) {
+        for (const v of value) params.append(key, v);
+      } else if (value !== undefined && value !== null) {
+        params.append(key, String(value));
+      }
+    }
+    const { data } = await axios.post(url, params.toString(), {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      timeout
+    });
+    return data;
+  }
+
+  async _get(path, query = {}, { timeout = 15000 } = {}) {
+    const { data } = await axios.get(`${this.baseURL}${path}`, {
+      params: { apikey: this.apiKey, agent: this._agent, ...query },
+      timeout
+    });
+    return data;
   }
 
   async checkStatus() {
     try {
-      const { data } = await axios.get(`${this.baseURL}/user`, {
-        params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire' },
-        timeout: 10000
-      });
+      const data = await this._get('/v4/user', {}, { timeout: 10000 });
       if (data.status !== 'success') {
         return { status: 'inactive', error: data?.error?.message || 'Unknown error' };
       }
@@ -24,11 +51,7 @@ class AllDebrid extends BaseDebrid {
 
   async addMagnet(magnetLink) {
     try {
-      // AllDebrid magnet upload via GET with magnets[] param
-      const { data } = await axios.get(`${this.baseURL}/magnet/upload`, {
-        params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire', 'magnets[]': magnetLink },
-        timeout: 15000
-      });
+      const data = await this._post('/v4/magnet/upload', { 'magnets[]': magnetLink });
       if (data.status !== 'success' || !data.data?.magnets?.length) {
         throw new Error(data?.error?.message || 'Upload failed');
       }
@@ -38,23 +61,71 @@ class AllDebrid extends BaseDebrid {
     }
   }
 
+  // Flatten the v4/magnet/files tree structure ([{n,s,l}] or [{n,e:[...]}] ) into a flat list of {filename,size,link}
+  _flattenFiles(nodes, prefix = '') {
+    const out = [];
+    if (!Array.isArray(nodes)) return out;
+    for (const node of nodes) {
+      const name = node?.n || '';
+      if (Array.isArray(node?.e)) {
+        out.push(...this._flattenFiles(node.e, prefix ? `${prefix}/${name}` : name));
+      } else if (node?.l) {
+        out.push({
+          filename: prefix ? `${prefix}/${name}` : name,
+          name: name,
+          size: node.s || 0,
+          link: node.l
+        });
+      }
+    }
+    return out;
+  }
+
+  async _getMagnetFiles(id) {
+    try {
+      const data = await this._post('/v4/magnet/files', { 'id[]': id });
+      if (data.status !== 'success') return [];
+      // Response: magnets is an array; each item has { id, files: [tree] }
+      const magnets = data.data?.magnets || [];
+      const magnet = Array.isArray(magnets) ? magnets.find(m => String(m.id) === String(id)) || magnets[0] : null;
+      return this._flattenFiles(magnet?.files || []);
+    } catch (e) {
+      console.warn('AllDebrid getMagnetFiles error:', e.message);
+      return [];
+    }
+  }
+
   async getTorrentInfo(id) {
     const maxAttempts = 3;
     let lastErr = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        const { data } = await axios.get(`${this.baseURL}/magnet/status`, {
-          params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire', id },
-          timeout: 15000
-        });
+        const data = await this._post('/v4.1/magnet/status', { id });
         if (data.status !== 'success') {
           throw new Error(data?.error?.message || 'Status failed');
         }
-        return data.data?.magnets?.[0] || data.data;
+        // v4.1 returns { magnets: {...} } (single) when id is provided
+        const magnetsField = data.data?.magnets;
+        const magnet = Array.isArray(magnetsField) ? magnetsField[0] : magnetsField;
+        if (!magnet) {
+          return { magnets: [] };
+        }
+
+        // Fetch files separately (v4.1 status no longer includes links)
+        const files = await this._getMagnetFiles(id);
+
+        // Merge into legacy shape expected by the rest of the code:
+        // - magnet.links: array of { link, filename, size }
+        // - magnet.files: array of { name/filename, size }
+        magnet.links = files.map(f => ({ link: f.link, filename: f.filename, size: f.size }));
+        if (!magnet.files) {
+          magnet.files = files.map(f => ({ name: f.filename, filename: f.filename, size: f.size }));
+        }
+
+        return { magnets: [magnet] };
       } catch (error) {
         lastErr = error;
         const code = error?.response?.status || 0;
-        // Retry on 5xx/Cloudflare errors
         if (code >= 500 || code === 0) {
           await new Promise(r => setTimeout(r, 750 * attempt));
           continue;
@@ -66,19 +137,12 @@ class AllDebrid extends BaseDebrid {
   }
 
   async getStreamingLinks(id) {
-    // For AllDebrid, ensure files are selected; then links appear in status
-    try {
-      await this.selectFiles(id, 'all');
-    } catch (_) {}
     return this.getTorrentInfo(id);
   }
 
   async unrestrictLink(link) {
     try {
-      const { data } = await axios.get(`${this.baseURL}/link/unlock`, {
-        params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire', link },
-        timeout: 15000
-      });
+      const data = await this._post('/v4/link/unlock', { link });
       if (data.status !== 'success') {
         throw new Error(data?.error?.message || 'Unlock failed');
       }
@@ -90,14 +154,23 @@ class AllDebrid extends BaseDebrid {
 
   async listRecentMagnets() {
     try {
-      const { data } = await axios.get(`${this.baseURL}/magnet/status`, {
-        params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire' },
-        timeout: 15000
-      });
+      // POST with no id returns all recent magnets
+      const data = await this._post('/v4.1/magnet/status', {});
       if (data.status !== 'success') {
         throw new Error(data?.error?.message || 'Status list failed');
       }
-      return data.data?.magnets || [];
+      const magnetsField = data.data?.magnets;
+      const list = Array.isArray(magnetsField) ? magnetsField : (magnetsField ? [magnetsField] : []);
+      // Populate links for recent magnets that appear ready
+      for (const m of list) {
+        if (m && (m.statusCode === 4 || m.ready)) {
+          try {
+            const files = await this._getMagnetFiles(m.id);
+            m.links = files.map(f => ({ link: f.link, filename: f.filename, size: f.size }));
+          } catch (_) {}
+        }
+      }
+      return list;
     } catch (e) {
       console.warn('AllDebrid listRecentMagnets error:', e.message);
       return [];
@@ -105,36 +178,14 @@ class AllDebrid extends BaseDebrid {
   }
 
   async selectFiles(id, files = 'all') {
-    try {
-      const { data } = await axios.get(`${this.baseURL}/magnet/selectFiles`, {
-        params: { apikey: this.apiKey, agent: process.env.ALLDEBRID_AGENT || 'flake-wire', id, files },
-        timeout: 15000
-      });
-      if (data.status !== 'success') {
-        throw new Error(data?.error?.message || 'Select files failed');
-      }
-      return true;
-    } catch (e) {
-      console.warn('AllDebrid selectFiles error:', e.message);
-      return false;
-    }
+    // The new API doesn't require a separate selectFiles call — all files are included by default.
+    return true;
   }
 
   async checkInstant(magnets = []) {
-    try {
-      if (!Array.isArray(magnets) || magnets.length === 0) return [];
-      const params = new URLSearchParams();
-      params.append('apikey', this.apiKey);
-      params.append('agent', process.env.ALLDEBRID_AGENT || 'flake-wire');
-      for (const m of magnets) params.append('magnets[]', m);
-      const { data } = await axios.get(`${this.baseURL}/magnet/instant?${params.toString()}`, { timeout: 15000 });
-      if (data.status !== 'success') return [];
-      // data.data.magnets is array mapping given magnets -> {instant: boolean}
-      return data.data?.magnets || [];
-    } catch (e) {
-      // Silently degrade if endpoint is not available or returns 404
-      return [];
-    }
+    // AllDebrid removed public instant-availability endpoint.
+    // Return empty so callers treat everything as non-instant rather than erroring.
+    return [];
   }
 }
 

@@ -89,6 +89,12 @@ class PirateBayProvider extends BaseProvider {
       return results;
     }
 
+    // Detect apibay sentinel "No results returned" response
+    if (responseData.length === 1 && responseData[0].id === '0' && responseData[0].info_hash === '0000000000000000000000000000000000000000') {
+      console.log('DEBUG: PirateBay returned no results (sentinel)');
+      return results;
+    }
+
     console.log(`DEBUG: PirateBay parsing ${responseData.length} torrents`);
 
     for (const torrent of responseData) {

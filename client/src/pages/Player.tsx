@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import Header from '@/components/Header'
-import { getSources, resolveLink, SourceItem, getHealth, ResolveResponse, getVideoFormats } from '@/lib/api'
+import { getSources, resolveLink, pollDebridStatus, SourceItem, getHealth, ResolveResponse, getVideoFormats } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import Hls from 'hls.js'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import LoadingLogo from '@/components/LoadingLogo'
+import EmbeddedPlayer from '@/components/EmbeddedPlayer'
+import { Backlight } from '@/components/ui/backlight'
 
 const Player = () => {
   const { type, imdbId } = useParams()
@@ -25,6 +27,7 @@ const Player = () => {
   const [codecInfo, setCodecInfo] = useState<any>(null)
   const [retryingWithMp4, setRetryingWithMp4] = useState(false)
   const [externalOpening, setExternalOpening] = useState(false)
+  const [embeddedUrl, setEmbeddedUrl] = useState<string | null>(null)
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -100,7 +103,13 @@ const Player = () => {
       setShowCompatibilityAlert(false)
 
       if (s.requiresDebrid || s.url.startsWith('magnet:')) {
-        const r = await resolveLink(s.url)
+        let r = await resolveLink(s.url)
+
+        // If the debrid provider is still downloading/processing the torrent,
+        // poll until it's ready (or times out).
+        if (r.status === 'processing' && r.provider && r.torrentId != null) {
+          r = await pollDebridStatus(r.provider, r.torrentId)
+        }
 
         if (r.status === 'ok' && r.directUrl) {
           setCompatibilityInfo(r)
@@ -112,14 +121,11 @@ const Player = () => {
                        (r.compatibility?.format === 'mkv')
           
           if (isMkv && isElectron()) {
-            const opened = await openExternalPlayer(r.directUrl)
-            if (opened) {
-              // Show overlay briefly before navigating home
-              setExternalOpening(true)
-              setTimeout(() => { navigate('/') }, 1500)
-              return
-            }
-            // If external player failed, fall through to try in-browser playback
+            // Prefer embedded mpv player inside the app
+            const abs = r.directUrl.startsWith('/') ? `${window.location.origin}${r.directUrl}` : r.directUrl
+            setEmbeddedUrl(abs)
+            setCompatibilityInfo(r)
+            return
           }
           
           setSelectedUrl(r.directUrl)
@@ -135,15 +141,11 @@ const Player = () => {
           setCompatibilityInfo(r)
         }
       } else {
-        // Non-debrid direct link; if MKV and in Electron, open externally
+        // Non-debrid direct link; if MKV and in Electron, use embedded mpv
         if (isMkvFile(s.url, s.name) && isElectron()) {
-          const opened = await openExternalPlayer(s.url)
-          if (opened) {
-            setExternalOpening(true)
-            setTimeout(() => { navigate('/') }, 1500)
-            return
-          }
-          // If external player failed, fall through to try in-browser playback
+          const abs = s.url.startsWith('/') ? `${window.location.origin}${s.url}` : s.url
+          setEmbeddedUrl(abs)
+          return
         }
         setSelectedUrl(s.url)
       }
@@ -580,6 +582,14 @@ const Player = () => {
         <LoadingLogo text={resolvingId ? 'Finding a playable stream…' : 'Loading sources…'} />
       )}
       <div className="container mx-auto p-4">
+        {embeddedUrl ? (
+          <EmbeddedPlayer
+            url={embeddedUrl}
+            onExit={() => { setEmbeddedUrl(null); navigate(-1) }}
+            onError={(err) => { setVideoError(err); setEmbeddedUrl(null) }}
+          />
+        ) : (
+        <Backlight blur={40} className="w-full">
         <div className="aspect-video bg-black rounded-lg overflow-hidden">
           {selectedUrl ? (
             <div className="relative w-full h-full">
@@ -625,8 +635,10 @@ const Player = () => {
             </div>
           )}
         </div>
+        </Backlight>
+        )}
       </div>
-      {!selectedUrl && overlay}
+      {!selectedUrl && !embeddedUrl && overlay}
     </div>
   )
 }

@@ -77,166 +77,80 @@ class YouplexProvider extends BaseProvider {
         const $ = cheerio.load(html);
         const results = [];
 
-        // YouPlex might use different CSS selectors - let's try common ones
-        const selectors = [
-            '.post-item',
-            '.movie-item',
-            '.torrent-item',
-            '.item',
-            'article',
-            '.result',
-            '.post'
-        ];
-
-        for (const selector of selectors) {
-            $(selector).each((index, element) => {
-                try {
-                    const item = $(element);
-                    const result = this.parseItem(item, searchData);
-                    if (result && result.seeders >= this.minSeeders) {
-                        results.push(result);
+        // YouPlex embeds data in a Next.js __NEXT_DATA__ script tag
+        const nextDataText = $('#__NEXT_DATA__').text();
+        if (nextDataText) {
+            try {
+                const nextData = JSON.parse(nextDataText);
+                const items = nextData?.props?.pageProps?.data;
+                if (Array.isArray(items)) {
+                    for (const item of items) {
+                        const parsed = this.parseNextDataItem(item, searchData);
+                        if (parsed) results.push(...parsed);
                     }
-                } catch (error) {
-                    console.error(`Error parsing YouPlex item with selector ${selector}:`, error.message);
                 }
-            });
-
-            // If we found results with this selector, don't try others
-            if (results.length > 0) {
-                break;
+            } catch (e) {
+                console.error('YouPlex __NEXT_DATA__ parse error:', e.message);
             }
         }
 
         return results;
     }
 
-    parseItem(item, searchData) {
-        // Extract title and link
-        const titleLink = item.find('h2 a, h3 a, .title a, .post-title a').first();
-        const title = titleLink.text().trim();
-        const detailLink = titleLink.attr('href');
+    parseNextDataItem(item, searchData) {
+        const results = [];
+        const title = item.title || '';
+        const year = item.year ? parseInt(item.year) : null;
+        const imdbId = item.imdb_id || null;
 
-        if (!title) {
-            return null;
-        }
+        if (!title) return results;
 
-        // Extract download/magnet links
-        let magnetLink = null;
-        let downloadLink = null;
+        // Check title match
+        if (!this.isResultMatch(title, searchData)) return results;
 
-        // Look for magnet links
-        item.find('a').each((i, element) => {
-            const link = $(element);
-            const href = link.attr('href');
-            if (href && href.startsWith('magnet:')) {
-                magnetLink = href;
-            } else if (href && (href.includes('.torrent') || href.includes('/download/'))) {
-                downloadLink = href;
+        const torrentsObj = item.torrents || {};
+
+        // Iterate over languages (prefer 'en', then others)
+        const langs = Object.keys(torrentsObj);
+        const preferredLangs = langs.includes('en') ? ['en', ...langs.filter(l => l !== 'en')] : langs;
+
+        for (const lang of preferredLangs) {
+            const qualities = torrentsObj[lang] || {};
+            for (const [quality, torrentData] of Object.entries(qualities)) {
+                // Decode HTML entities in magnet URL
+                const rawUrl = (torrentData.url || torrentData.magnet || '').replace(/&amp;/g, '&');
+                if (!rawUrl.startsWith('magnet:')) continue;
+
+                const hashMatch = rawUrl.match(/btih:([a-fA-F0-9]{40})/i);
+                const hash = hashMatch ? hashMatch[1].toLowerCase() : '';
+
+                const releaseName = `${title} (${year}) ${quality}`;
+
+                results.push(this.createResult({
+                    name: releaseName,
+                    title: title,
+                    year: year,
+                    quality: this.filters.detectQuality(quality) || quality,
+                    size: 0,
+                    sizeStr: '',
+                    seeders: torrentData.seeds || torrentData.peers || 0,
+                    leechers: torrentData.peers || 0,
+                    hash: hash,
+                    url: rawUrl,
+                    magnet: rawUrl,
+                    type: searchData.type || 'movie',
+                    language: lang,
+                    verified: true,
+                    imdb: imdbId,
+                    uploadedAt: null,
+                    uploader: 'YouPlex',
+                    category: this.determineCategory(title, searchData.type),
+                    info: `YouPlex • ${quality}`
+                }));
             }
-        });
-
-        const finalUrl = magnetLink || downloadLink;
-        if (!finalUrl) {
-            return null;
         }
 
-        // Make sure the URL is absolute
-        const absoluteUrl = finalUrl.startsWith('http') ? finalUrl : `${this.baseURL}${finalUrl}`;
-
-        // Extract metadata from item content
-        const metadata = this.extractMetadata(item);
-        const seeders = metadata.seeders || 0;
-        const leechers = metadata.leechers || 0;
-        const size = metadata.size || 0;
-        const sizeStr = metadata.sizeStr || '';
-        const quality = metadata.quality || this.filters.detectQuality(title);
-
-        // Check if this result matches our search criteria
-        if (!this.isResultMatch(title, searchData)) {
-            return null;
-        }
-
-        // Extract hash from magnet link
-        let hash = '';
-        if (magnetLink) {
-            const hashMatch = magnetLink.match(/btih:([a-fA-F0-9]{40})/i);
-            hash = hashMatch ? hashMatch[1].toLowerCase() : '';
-        }
-
-        return this.createResult({
-            name: title,
-            title: this.extractTitleFromName(title),
-            year: this.extractYearFromName(title),
-            quality: quality,
-            size: size,
-            sizeStr: sizeStr,
-            seeders: seeders,
-            leechers: leechers,
-            hash: hash,
-            url: absoluteUrl,
-            magnet: magnetLink,
-            type: this.determineContentType(title, searchData.type),
-            language: 'en', // Default to English for YouPlex
-            verified: seeders > 3, // Consider lightly seeded torrents as verified
-            uploadedAt: metadata.uploadedAt || null,
-            detailLink: detailLink ? `${this.baseURL}${detailLink}` : null,
-            uploader: metadata.uploader || 'Unknown',
-            category: this.determineCategory(title, searchData.type),
-            info: `YouPlex • ${seeders} seeders`
-        });
-    }
-
-    extractMetadata(item) {
-        const metadata = {
-            seeders: 0,
-            leechers: 0,
-            size: 0,
-            sizeStr: '',
-            quality: '',
-            uploadedAt: null,
-            uploader: 'Unknown'
-        };
-
-        // Try to extract information from common patterns
-        const itemText = item.text();
-
-        // Extract seeders/leechers from text
-        const seederMatch = itemText.match(/seeders?\s*:?\s*(\d+)/i);
-        if (seederMatch) {
-            metadata.seeders = parseInt(seederMatch[1]);
-        }
-
-        const leecherMatch = itemText.match(/leechers?\s*:?\s*(\d+)/i);
-        if (leecherMatch) {
-            metadata.leechers = parseInt(leecherMatch[1]);
-        }
-
-        // Extract size
-        const sizeMatch = itemText.match(/(\d+(?:\.\d+)?)\s*([KMGT]?B)/i);
-        if (sizeMatch) {
-            metadata.sizeStr = sizeMatch[0];
-            metadata.size = this.filters.parseSize(metadata.sizeStr);
-        }
-
-        // Extract quality
-        const qualityMatch = itemText.match(/\b(4K|1080p|720p|480p|2160p|HD|BluRay|BRRip|DVDRip|WEBRip|WEB-DL|HDTV)\b/i);
-        if (qualityMatch) {
-            metadata.quality = qualityMatch[1];
-        }
-
-        // Extract upload date
-        const dateMatch = itemText.match(/(\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2})/);
-        if (dateMatch) {
-            metadata.uploadedAt = dateMatch[1];
-        }
-
-        // Extract uploader
-        const uploaderMatch = itemText.match(/by\s+(\w+)/i);
-        if (uploaderMatch) {
-            metadata.uploader = uploaderMatch[1];
-        }
-
-        return metadata;
+        return results;
     }
 
     isResultMatch(title, searchData) {

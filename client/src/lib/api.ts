@@ -31,16 +31,40 @@ export type CompatibilityInfo = {
 }
 
 export type ResolveResponse = {
-  status: 'ok' | 'non_streamable';
+  status: 'ok' | 'non_streamable' | 'processing';
   directUrl?: string;
   originalLink?: string;
   filename?: string;
   format?: string;
+  fallbackUrl?: string | null;
   compatibility?: CompatibilityInfo;
   message?: string;
   suggestion?: string;
   availableFormats?: string[];
   reason?: string;
+  provider?: string;
+  torrentId?: string | number;
+  details?: { status?: string; statusCode?: number; hasArchive?: boolean; hasVideo?: boolean };
+}
+
+// Poll the debrid status endpoint until the torrent is ready or times out.
+export async function pollDebridStatus(
+  provider: string,
+  torrentId: string | number,
+  opts: { intervalMs?: number; timeoutMs?: number; onProgress?: (r: ResolveResponse) => void } = {}
+): Promise<ResolveResponse> {
+  const { intervalMs = 3000, timeoutMs = 180000, onProgress } = opts
+  const deadline = Date.now() + timeoutMs
+  // First poll is immediate
+  while (Date.now() < deadline) {
+    const r = await fetch(`/api/debrid/status/${encodeURIComponent(provider)}/${encodeURIComponent(String(torrentId))}?prefer=video`)
+    if (!r.ok) throw new Error('Failed to poll debrid status')
+    const data = (await r.json()) as ResolveResponse
+    if (data.status === 'ok' || data.status === 'non_streamable') return data
+    onProgress?.(data)
+    await new Promise(res => setTimeout(res, intervalMs))
+  }
+  return { status: 'non_streamable', reason: 'timeout', message: 'Debrid processing timed out. The torrent may not be cached; try another source.' }
 }
 
 export async function getSources(type: 'movie'|'tv', imdbId: string, season?: number, episode?: number) {

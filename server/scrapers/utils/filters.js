@@ -20,13 +20,13 @@ class ContentFilters {
         ];
 
         this.languagePatterns = {
-            'en': /english|eng|en/i,
-            'es': /spanish|esp|es/i,
-            'fr': /french|fra|fr/i,
-            'de': /german|deu|de/i,
-            'it': /italian|ita|it/i,
-            'pt': /portuguese|por|pt/i,
-            'ru': /russian|rus|ru/i
+            'en': /\b(english|eng)\b/i,
+            'es': /\b(spanish|esp)\b/i,
+            'fr': /\b(french|fra)\b/i,
+            'de': /\b(german|deu|deutsch)\b/i,
+            'it': /\b(italian|ita)\b/i,
+            'pt': /\b(portuguese|por)\b/i,
+            'ru': /\b(russian|rus)\b/i
         };
 
         this.sizeUnits = {
@@ -181,8 +181,8 @@ class ContentFilters {
                 return false;
             }
 
-            // Language filter
-            if (filters.language && result.language !== filters.language) {
+            // Language filter: only exclude results explicitly tagged as a different language
+            if (filters.language && result.language && result.language !== 'en' && result.language !== filters.language) {
                 console.log(`DEBUG: Filtered result ${index} - Language: ${result.language} (wanted: ${filters.language})`);
                 return false;
             }

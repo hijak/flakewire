@@ -80,17 +80,12 @@ class TorrentDownloadsProvider extends BaseProvider {
         const $ = cheerio.load(html);
         const results = [];
 
-        // TorrentDownloads uses different CSS selectors
-        $('.grey_bar3 table tr').each((index, element) => {
+        // Each .grey_bar3 is a result row (first one is the header)
+        $('.grey_bar3').each((index, element) => {
+            if (index === 0) return; // skip header
             try {
                 const row = $(element);
-
-                // Skip header row
-                if (row.find('th').length > 0) {
-                    return;
-                }
-
-                const result = this.parseTorrentRow(row, searchData);
+                const result = this.parseTorrentRow(row, $, searchData);
                 if (result && result.seeders >= this.minSeeders) {
                     results.push(result);
                 }
@@ -102,67 +97,24 @@ class TorrentDownloadsProvider extends BaseProvider {
         return results;
     }
 
-    parseTorrentRow(row, searchData) {
-        // Extract title and link
-        const titleLink = row.find('td:nth-child(2) a').first();
-        const title = titleLink.text().trim();
-        const detailLink = titleLink.attr('href');
+    parseTorrentRow(row, $, searchData) {
+        // Title is in p > a
+        const titleLink = row.find('p a').first();
+        const rawTitle = titleLink.text().trim();
 
-        if (!title) {
-            return null;
-        }
+        if (!rawTitle) return null;
 
-        // Extract download link
-        const downloadLink = row.find('td:nth-child(4) a').first();
-        const downloadUrl = downloadLink.attr('href');
+        // Strip trailing " Torrent" or " Verified" suffix added by the site
+        const title = rawTitle.replace(/\s+(Torrent|Verified|HD Torrent)$/i, '').trim();
 
-        if (!downloadUrl) {
-            return null;
-        }
-
-        // Make sure the download URL is absolute
-        const finalUrl = downloadUrl.startsWith('http') ? downloadUrl : `${this.baseURL}${downloadUrl}`;
-
-        // Extract seeders and leechers
-        const seedersText = row.find('td:nth-child(5)').text().trim();
-        const leechersText = row.find('td:nth-child(6)').text().trim();
-
-        const seeders = parseInt(seedersText) || 0;
-        const leechers = parseInt(leechersText) || 0;
-
-        // Extract size
-        const sizeStr = row.find('td:nth-child(3)').text().trim();
+        // Size is in the last unnamed span
+        const sizeStr = row.find('span:not([class])').last().text().trim();
         const size = this.filters.parseSize(sizeStr);
 
-        // Extract upload date
-        const uploadedAt = row.find('td:nth-child(1)').text().trim() || null;
-
-        // Check if this result matches our search criteria
-        if (!this.isResultMatch(title, searchData)) {
-            return null;
-        }
-
-        return this.createResult({
-            name: title,
-            title: this.extractTitleFromName(title),
-            year: this.extractYearFromName(title),
-            quality: this.filters.detectQuality(title),
-            size: size,
-            sizeStr: sizeStr,
-            seeders: seeders,
-            leechers: leechers,
-            hash: '', // TorrentDownloads doesn't easily provide hash
-            url: finalUrl,
-            magnet: null, // TorrentDownloads usually provides direct download links
-            type: this.determineContentType(title, searchData.type),
-            language: 'en', // Default to English for TorrentDownloads
-            verified: seeders > 5, // Consider moderately seeded torrents as verified
-            uploadedAt: uploadedAt,
-            detailLink: detailLink ? `${this.baseURL}${detailLink}` : null,
-            uploader: 'Unknown',
-            category: this.determineCategory(title, searchData.type),
-            info: `TorrentDownloads • ${seeders} seeders`
-        });
+        // TorrentDownloads no longer exposes magnet/hash directly in search results.
+        // We skip items that can't provide a magnet link — no hash means no debrid use.
+        // Return null so these don't pollute the source list.
+        return null;
     }
 
     isResultMatch(title, searchData) {
