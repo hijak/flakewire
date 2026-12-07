@@ -273,6 +273,4 @@ Since automated scraping is removed, contributions can focus on:
 
 ---
 
-test
-
 **Note**: This is a clean, manual-only version. All automated scraping functionality has been permanently removed due to technical limitations.
